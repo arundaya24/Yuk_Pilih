@@ -45,6 +45,7 @@ class YukPilihFeaturesTest extends TestCase
                 'division' => ['id', 'name'],
                 'username',
                 'role',
+                'is_default_password',
                 'created_at',
                 'updated_at',
             ])
@@ -58,6 +59,7 @@ class YukPilihFeaturesTest extends TestCase
                 ],
                 'username' => 'ti1',
                 'role' => 'user',
+                'is_default_password' => false,
             ]);
     }
 
@@ -290,6 +292,39 @@ class YukPilihFeaturesTest extends TestCase
             ->assertSee('Sedang Berjalan')
             ->assertSee('Sudah Memilih')
             ->assertSee('Tenggat telah berakhir')
+            ->assertSee('currentUser.is_default_password')
             ->assertDontSee('Daftar Akun');
+    }
+
+    public function test_vote_requires_valid_user_division(): void
+    {
+        $div = Division::create(['name' => 'TI']);
+        $admin = User::create([
+            'division_id' => $div->id,
+            'username' => 'admin_div',
+            'password' => Hash::make('admin123'),
+            'role' => 'admin',
+            'is_default_password' => false,
+        ]);
+        $userWithoutDiv = User::create([
+            'division_id' => null,
+            'username' => 'user_no_div',
+            'password' => Hash::make('pass123'),
+            'role' => 'user',
+            'is_default_password' => false,
+        ]);
+
+        $poll = Poll::create([
+            'title' => 'Poll Uji Divisi',
+            'description' => 'Pastikan user tanpa divisi tidak memicu error 500',
+            'deadline' => Carbon::now()->addHour(),
+            'created_by' => $admin->id,
+        ]);
+        $choice = $poll->choices()->create(['choice' => 'Ya']);
+        $poll->choices()->create(['choice' => 'Tidak']);
+
+        $this->postJson("/v1/api/poll/{$poll->id}/vote/{$choice->id}", [], $this->authHeaders($userWithoutDiv))
+            ->assertStatus(422)
+            ->assertJson(['message' => 'user division is required']);
     }
 }

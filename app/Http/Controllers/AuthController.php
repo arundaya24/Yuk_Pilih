@@ -59,6 +59,7 @@ class AuthController extends Controller
             ] : null,
             'username' => $user->username,
             'role' => $user->role,
+            'is_default_password' => (bool) $user->is_default_password,
             'created_at' => $user->created_at,
             'updated_at' => $user->updated_at,
         ], 200);

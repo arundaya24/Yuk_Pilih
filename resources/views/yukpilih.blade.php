@@ -195,6 +195,7 @@
                 <input type="password" id="confirm-password" required>
             </div>
             <button type="submit" class="btn-primary">Simpan Kata Sandi</button>
+            <button type="button" class="btn-secondary" style="width: 100%; margin-top: 8px;" onclick="logout()">Keluar</button>
         </form>
     </div>
 
@@ -504,6 +505,13 @@
         }
 
         currentUser = await meRes.json();
+        if (currentUser.is_default_password) {
+            stopCountdownTicker();
+            document.getElementById('fab-create').classList.add('hidden');
+            showView('reset-view');
+            return;
+        }
+
         const divName = currentUser.division_name || (currentUser.division && currentUser.division.name);
         document.getElementById('nav-username').textContent = divName
             ? `${currentUser.username} (${currentUser.role}) • Divisi ${divName}`

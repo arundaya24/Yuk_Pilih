@@ -115,6 +115,10 @@ class PollController extends Controller
             return response()->json(['message' => 'already voted'], 422);
         }
 
+        if (!$user->division_id || !Division::whereKey($user->division_id)->exists()) {
+            return response()->json(['message' => 'user division is required'], 422);
+        }
+
         // Simpan suara
         Vote::create([
             'user_id' => $user->id,
