@@ -56,6 +56,64 @@
         }
         .btn-delete:hover { color: #ef4444; }
 
+        /* Badges & Countdown */
+        .poll-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; align-items: center; }
+        .badge {
+            display: inline-block; padding: 2px 9px; border-radius: 999px;
+            font-size: 11px; font-weight: 600; line-height: 1.5;
+        }
+        .badge-active { background: #dcfce7; color: #166534; }
+        .badge-ended { background: #e2e8f0; color: #475569; }
+        .badge-voted { background: #dbeafe; color: #1d4ed8; }
+        .poll-countdown { font-weight: 600; }
+        .poll-countdown.active { color: #0f766e; }
+        .poll-countdown.expired { color: #64748b; }
+
+        /* Filter Bar */
+        .filter-bar {
+            background: #fff; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+            display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+        }
+        .filter-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+        .filter-tab {
+            background: #f1f5f9; color: #475569; border: none; padding: 7px 14px;
+            border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; transition: 0.15s;
+        }
+        .filter-tab:hover { background: #e2e8f0; }
+        .filter-tab.active { background: #2563eb; color: #fff; }
+        .filter-search {
+            flex: 1; min-width: 190px; max-width: 280px;
+            padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px;
+        }
+        .filter-search:focus { outline: none; border-color: #2563eb; }
+
+        /* Division Breakdown Accordion & Table */
+        .breakdown-details {
+            margin-top: 14px; border-top: 1px solid #e2e8f0; padding-top: 10px;
+        }
+        .breakdown-details summary {
+            cursor: pointer; font-size: 13px; font-weight: 600; color: #2563eb;
+            user-select: none; padding: 4px 0;
+        }
+        .breakdown-details summary:hover { color: #1d4ed8; }
+        .breakdown-table-wrap { overflow-x: auto; margin-top: 10px; }
+        .breakdown-table {
+            width: 100%; border-collapse: collapse; font-size: 12px; color: #334155;
+        }
+        .breakdown-table th, .breakdown-table td {
+            border: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; vertical-align: top;
+        }
+        .breakdown-table th {
+            background: #f8fafc; color: #0f172a; font-weight: 600; white-space: nowrap;
+        }
+        .status-pill {
+            display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600;
+        }
+        .status-win { background: #dcfce7; color: #166534; }
+        .status-tie { background: #fef3c7; color: #92400e; }
+        .status-empty { background: #f1f5f9; color: #64748b; }
+
         /* Choices & Result Bars */
         .choice-btn {
             display: block; width: 100%; text-align: left; padding: 10px 14px; margin-bottom: 8px;
@@ -150,7 +208,17 @@
             </div>
         </header>
 
-        <div class="container" id="poll-list"></div>
+        <div class="container">
+            <div class="filter-bar">
+                <div class="filter-tabs" role="tablist">
+                    <button type="button" class="filter-tab active" data-filter="all" onclick="setFilter('all')">Semua</button>
+                    <button type="button" class="filter-tab" data-filter="active" onclick="setFilter('active')">Sedang Berjalan</button>
+                    <button type="button" class="filter-tab" data-filter="ended" onclick="setFilter('ended')">Selesai</button>
+                </div>
+                <input type="text" id="poll-search" class="filter-search" placeholder="Cari judul jajak pendapat..." oninput="handleSearchInput(this.value)">
+            </div>
+            <div id="poll-list"></div>
+        </div>
 
         <!-- FAB Khusus Admin -->
         <button id="fab-create" class="fab hidden" onclick="openCreateModal()" title="Buat Jajak Pendapat">+</button>
@@ -188,6 +256,13 @@
 
 <script>
     let currentUser = null;
+    let allPolls = [];
+    let currentFilter = 'all';
+    let searchQuery = '';
+    let serverClockOffsetMs = 0;
+    let countdownTimerId = null;
+    let isFetchingPolls = false;
+    const expiredReloadAttempted = new Set();
 
     function getToken() {
         return localStorage.getItem('access_token');
@@ -198,6 +273,105 @@
             document.getElementById(id).classList.add('hidden');
         });
         document.getElementById(viewId).classList.remove('hidden');
+    }
+
+    function getServerNowMs() {
+        return Date.now() + serverClockOffsetMs;
+    }
+
+    function getDeadlineMs(poll) {
+        if (poll.deadline_iso) {
+            const parsedIso = Date.parse(poll.deadline_iso);
+            if (!Number.isNaN(parsedIso)) return parsedIso;
+        }
+        return Date.parse(String(poll.deadline || '').replace(' ', 'T'));
+    }
+
+    function getRemainingMs(poll) {
+        return getDeadlineMs(poll) - getServerNowMs();
+    }
+
+    function isPollExpired(poll) {
+        return getRemainingMs(poll) <= 0;
+    }
+
+    function formatCountdown(remainingMs) {
+        if (remainingMs <= 0) {
+            return 'Tenggat telah berakhir';
+        }
+        const totalSeconds = Math.ceil(remainingMs / 1000);
+        const days = Math.floor(totalSeconds / 86400);
+        const hours = Math.floor((totalSeconds % 86400) / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+
+        if (days > 0) {
+            return `Berakhir dalam ${days} hari ${hours} jam ${minutes} menit`;
+        }
+        if (hours > 0) {
+            return `Berakhir dalam ${hours} jam ${minutes} menit`;
+        }
+        if (minutes > 0) {
+            return `Berakhir dalam ${minutes} menit ${seconds} detik`;
+        }
+        return `Berakhir dalam ${seconds} detik`;
+    }
+
+    function startCountdownTicker() {
+        stopCountdownTicker();
+        countdownTimerId = setInterval(() => {
+            if (!allPolls.length) return;
+            let shouldReload = false;
+
+            allPolls.forEach(poll => {
+                const remainingMs = getRemainingMs(poll);
+                const expired = remainingMs <= 0;
+
+                const countdownEl = document.querySelector(`[data-countdown-poll-id="${poll.id}"]`);
+                if (countdownEl) {
+                    countdownEl.textContent = formatCountdown(remainingMs);
+                    countdownEl.classList.toggle('active', !expired);
+                    countdownEl.classList.toggle('expired', expired);
+                }
+
+                const statusEl = document.querySelector(`[data-status-poll-id="${poll.id}"]`);
+                if (statusEl) {
+                    statusEl.textContent = expired ? 'Selesai' : 'Aktif';
+                    statusEl.classList.toggle('badge-active', !expired);
+                    statusEl.classList.toggle('badge-ended', expired);
+                }
+
+                // Tunggu 1 detik setelah tenggat lewat agar server (strict >) pasti mengembalikan hasil
+                if (!poll._wasExpiredOnFetch && remainingMs <= -1000 && !expiredReloadAttempted.has(poll.id)) {
+                    expiredReloadAttempted.add(poll.id);
+                    shouldReload = true;
+                }
+            });
+
+            if (shouldReload && !isFetchingPolls) {
+                fetchPolls();
+            }
+        }, 1000);
+    }
+
+    function stopCountdownTicker() {
+        if (countdownTimerId !== null) {
+            clearInterval(countdownTimerId);
+            countdownTimerId = null;
+        }
+    }
+
+    function setFilter(filter) {
+        currentFilter = filter;
+        document.querySelectorAll('.filter-tab').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.filter === filter);
+        });
+        renderPolls(allPolls);
+    }
+
+    function handleSearchInput(value) {
+        searchQuery = value || '';
+        renderPolls(allPolls);
     }
 
     // Inisialisasi saat halaman dimuat
@@ -285,15 +459,30 @@
 
     // 3. LOGOUT
     async function logout() {
-        await fetch('/api/auth/logout', {
-            method: 'POST',
-            headers: {
-                'Accept': 'application/json',
-                'Authorization': 'Bearer ' + getToken()
-            }
-        });
+        stopCountdownTicker();
+        try {
+            await fetch('/api/auth/logout', {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Authorization': 'Bearer ' + getToken()
+                }
+            });
+        } catch (_) {
+            // Abaikan kegagalan jaringan saat logout lokal
+        }
         localStorage.removeItem('access_token');
         currentUser = null;
+        allPolls = [];
+        currentFilter = 'all';
+        searchQuery = '';
+        expiredReloadAttempted.clear();
+        const searchInput = document.getElementById('poll-search');
+        if (searchInput) searchInput.value = '';
+        document.querySelectorAll('.filter-tab').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.filter === 'all');
+        });
+        document.getElementById('fab-create').classList.add('hidden');
         showView('login-view');
     }
 
@@ -308,13 +497,17 @@
         });
 
         if (!meRes.ok) {
+            stopCountdownTicker();
             localStorage.removeItem('access_token');
             showView('login-view');
             return;
         }
 
         currentUser = await meRes.json();
-        document.getElementById('nav-username').textContent = `${currentUser.username} (${currentUser.role})`;
+        const divName = currentUser.division_name || (currentUser.division && currentUser.division.name);
+        document.getElementById('nav-username').textContent = divName
+            ? `${currentUser.username} (${currentUser.role}) • Divisi ${divName}`
+            : `${currentUser.username} (${currentUser.role})`;
 
         // Tampilkan FAB hanya untuk Admin
         if (currentUser.role === 'admin') {
@@ -325,36 +518,148 @@
 
         showView('main-view');
         await fetchPolls();
+        startCountdownTicker();
     }
 
     async function fetchPolls() {
-        const res = await fetch('/v1/api/poll', {
-            headers: {
-                'Accept': 'application/json',
-                'Authorization': 'Bearer ' + getToken()
+        if (isFetchingPolls) return;
+        isFetchingPolls = true;
+        try {
+            const res = await fetch('/v1/api/poll', {
+                headers: {
+                    'Accept': 'application/json',
+                    'Authorization': 'Bearer ' + getToken()
+                }
+            });
+            if (res.status === 401) {
+                stopCountdownTicker();
+                localStorage.removeItem('access_token');
+                showView('login-view');
+                return;
             }
-        });
-        const polls = await res.json();
-        renderPolls(polls);
+            const polls = await res.json();
+            if (Array.isArray(polls) && polls.length > 0 && polls[0].server_now) {
+                const serverNowMs = Date.parse(polls[0].server_now);
+                if (!Number.isNaN(serverNowMs)) {
+                    serverClockOffsetMs = serverNowMs - Date.now();
+                }
+            }
+            allPolls = (Array.isArray(polls) ? polls : []).map(poll => ({
+                ...poll,
+                _wasExpiredOnFetch: isPollExpired(poll),
+            }));
+            renderPolls(allPolls);
+        } finally {
+            isFetchingPolls = false;
+        }
+    }
+
+    function renderBreakdownHtml(poll) {
+        if (!Array.isArray(poll.division_breakdown) || !poll.division_breakdown.length) {
+            return '';
+        }
+
+        const rowsHtml = poll.division_breakdown.map(div => {
+            const votesSummary = (div.choices || [])
+                .map(c => `${escapeHtml(c.choice)}: <strong>${c.votes}</strong>`)
+                .join('<br>');
+
+            let statusHtml = '';
+            if (div.status === 'Seri') {
+                const tiedCount = (div.choices || []).filter(c => parseFloat(c.point) > 0).length;
+                statusHtml = `<span class="status-pill status-tie">Seri ${tiedCount} pilihan</span>`;
+            } else if (div.status === 'Menang') {
+                statusHtml = `<span class="status-pill status-win">Menang</span>`;
+            } else {
+                statusHtml = `<span class="status-pill status-empty">Belum Ada Suara</span>`;
+            }
+
+            const earnedChoices = (div.choices || []).filter(c => parseFloat(c.point) > 0);
+            const pointsSummary = earnedChoices.length
+                ? earnedChoices.map(c => `${escapeHtml(c.choice)}: <strong>${c.point}</strong>`).join('<br>')
+                : '<span style="color:#94a3b8;">0</span>';
+
+            return `
+                <tr>
+                    <td><strong>${escapeHtml(div.division_name)}</strong></td>
+                    <td>${votesSummary}</td>
+                    <td>${statusHtml}</td>
+                    <td>${pointsSummary}</td>
+                </tr>
+            `;
+        }).join('');
+
+        return `
+            <details class="breakdown-details" data-breakdown-poll-id="${poll.id}">
+                <summary>Lihat Rincian Perhitungan per Divisi</summary>
+                <div class="breakdown-table-wrap">
+                    <table class="breakdown-table">
+                        <thead>
+                            <tr>
+                                <th>Nama Divisi</th>
+                                <th>Perolehan Suara per Pilihan</th>
+                                <th>Status</th>
+                                <th>Poin yang Disumbangkan</th>
+                            </tr>
+                        </thead>
+                        <tbody>${rowsHtml}</tbody>
+                    </table>
+                </div>
+            </details>
+        `;
     }
 
     function renderPolls(polls) {
         const container = document.getElementById('poll-list');
+
+        // Pertahankan status terbuka accordion rincian divisi saat re-render
+        const openBreakdownIds = new Set(
+            Array.from(container.querySelectorAll('.breakdown-details[open]'))
+                .map(el => el.dataset.breakdownPollId)
+        );
+
         if (!polls.length) {
             container.innerHTML = '<p style="text-align:center;color:#64748b;">Belum ada jajak pendapat.</p>';
             return;
         }
 
-        container.innerHTML = polls.map(poll => {
-            const deleteBtn = currentUser.role === 'admin'
+        const normalizedQuery = searchQuery.trim().toLowerCase();
+        const filteredPolls = polls.filter(poll => {
+            const expired = isPollExpired(poll);
+            if (currentFilter === 'active' && expired) return false;
+            if (currentFilter === 'ended' && !expired) return false;
+            if (normalizedQuery && !(poll.title || '').toLowerCase().includes(normalizedQuery)) {
+                return false;
+            }
+            return true;
+        });
+
+        if (!filteredPolls.length) {
+            container.innerHTML = '<p style="text-align:center;color:#64748b;">Tidak ada jajak pendapat yang sesuai filter.</p>';
+            return;
+        }
+
+        container.innerHTML = filteredPolls.map(poll => {
+            const expired = isPollExpired(poll);
+            const remainingMs = getRemainingMs(poll);
+
+            const deleteBtn = currentUser && currentUser.role === 'admin'
                 ? `<button class="btn-delete" onclick="deletePoll(${poll.id})" title="Hapus">&#128465;</button>`
                 : '';
 
+            const statusBadge = expired
+                ? `<span class="badge badge-ended" data-status-poll-id="${poll.id}">Selesai</span>`
+                : `<span class="badge badge-active" data-status-poll-id="${poll.id}">Aktif</span>`;
+
+            const votedBadge = poll.has_voted
+                ? `<span class="badge badge-voted">Sudah Memilih</span>`
+                : '';
+
             let bodyHtml = '';
-            // Jika result tidak null -> tampilkan persentase hasil
+            // Jika result tidak null -> tampilkan persentase hasil & rincian per divisi
             if (poll.result !== null) {
                 const totalPoints = poll.result.reduce((sum, item) => sum + parseFloat(item.point), 0);
-                bodyHtml = poll.result.map(item => {
+                const resultBarsHtml = poll.result.map(item => {
                     const pct = totalPoints > 0 ? ((parseFloat(item.point) / totalPoints) * 100).toFixed(2) : '0.00';
                     return `
                         <div class="result-item">
@@ -368,7 +673,9 @@
                         </div>
                     `;
                 }).join('');
-            } else {
+
+                bodyHtml = resultBarsHtml + renderBreakdownHtml(poll);
+            } else if (currentUser && currentUser.role !== 'admin') {
                 // Jika result null & role adalah User -> tampilkan tombol pilihan untuk voting
                 bodyHtml = poll.choices.map(c => `
                     <button class="choice-btn" onclick="submitVote(${poll.id}, ${c.id})">
@@ -381,8 +688,15 @@
                 <div class="poll-card">
                     <div class="poll-header">
                         <div>
+                            <div class="poll-badges">
+                                ${statusBadge}
+                                ${votedBadge}
+                            </div>
                             <h3 class="poll-title">${escapeHtml(poll.title)}</h3>
-                            <div class="poll-meta">created by: ${escapeHtml(poll.creator || '-')} | deadline: ${poll.deadline}</div>
+                            <div class="poll-meta">
+                                created by: ${escapeHtml(poll.creator || '-')} | deadline: ${escapeHtml(poll.deadline)} |
+                                <span class="poll-countdown ${expired ? 'expired' : 'active'}" data-countdown-poll-id="${poll.id}">${formatCountdown(remainingMs)}</span>
+                            </div>
                         </div>
                         ${deleteBtn}
                     </div>
@@ -391,6 +705,11 @@
                 </div>
             `;
         }).join('');
+
+        openBreakdownIds.forEach(id => {
+            const el = container.querySelector(`.breakdown-details[data-breakdown-poll-id="${id}"]`);
+            if (el) el.setAttribute('open', '');
+        });
     }
 
     // 5. BERIKAN SUARA (VOTE)
@@ -521,7 +840,7 @@
 
     function escapeHtml(text) {
         const div = document.createElement('div');
-        div.textContent = text;
+        div.textContent = text ?? '';
         return div.innerHTML;
     }
 </script>
