@@ -47,11 +47,16 @@ class AuthController extends Controller
     // C. Ambil data akun yang sedang masuk: POST [domain]/api/auth/me
     public function me()
     {
-        $user = auth('api')->user();
+        $user = auth('api')->user()->load('division');
 
         return response()->json([
             'id' => $user->id,
             'division_id' => $user->division_id,
+            'division_name' => $user->division ? $user->division->name : null,
+            'division' => $user->division ? [
+                'id' => $user->division->id,
+                'name' => $user->division->name,
+            ] : null,
             'username' => $user->username,
             'role' => $user->role,
             'created_at' => $user->created_at,

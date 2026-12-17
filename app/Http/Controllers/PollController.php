@@ -3,10 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Models\Choice;
+use App\Models\Division;
 use App\Models\Poll;
 use App\Models\Vote;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Validator;
 
 class PollController extends Controller
@@ -44,23 +46,25 @@ class PollController extends Controller
             ]);
         }
 
-        $poll->load(['creator', 'choices']);
+        $poll->load(['creator', 'choices', 'votes']);
+        $divisions = Division::orderBy('id')->get();
 
-        return response()->json($this->formatPollResponse($poll, $user), 200);
+        return response()->json($this->formatPollResponse($poll, $user, $divisions), 200);
     }
 
     // B. Ambil semua jajak pendapat: GET [domain]/v1/api/poll
     public function index()
     {
         $user = auth('api')->user();
+        $divisions = Division::orderBy('id')->get();
 
         // Urutkan berdasarkan created_at dari yang terbaru
         $polls = Poll::with(['creator', 'choices', 'votes'])
             ->orderBy('created_at', 'desc')
             ->get();
 
-        $formatted = $polls->map(function ($poll) use ($user) {
-            return $this->formatPollResponse($poll, $user);
+        $formatted = $polls->map(function ($poll) use ($user, $divisions) {
+            return $this->formatPollResponse($poll, $user, $divisions);
         });
 
         return response()->json($formatted, 200);
@@ -76,8 +80,9 @@ class PollController extends Controller
         }
 
         $user = auth('api')->user();
+        $divisions = Division::orderBy('id')->get();
 
-        return response()->json($this->formatPollResponse($poll, $user), 200);
+        return response()->json($this->formatPollResponse($poll, $user, $divisions), 200);
     }
 
     // D. Berikan suara: POST [domain]/v1/api/poll/{poll_id}/vote/{choice_id}
@@ -140,23 +145,32 @@ class PollController extends Controller
     /**
      * Format struktur JSON poll & cek hak akses lihat hasil (result)
      */
-    private function formatPollResponse(Poll $poll, $user)
+    private function formatPollResponse(Poll $poll, $user, ?Collection $divisions = null)
     {
+        $now = Carbon::now();
+        $deadline = Carbon::parse($poll->deadline);
         $hasVoted = $poll->votes->contains('user_id', $user->id);
-        $isExpired = Carbon::now()->greaterThan(Carbon::parse($poll->deadline));
+        $isExpired = $now->greaterThan($deadline);
 
         // Hasil hanya tampil ke: Admin, User yang sudah memilih, atau setelah tenggat lewat
         $canSeeResult = ($user->role === 'admin') || $hasVoted || $isExpired;
 
-        return [
+        $outcome = $canSeeResult
+            ? $this->calculateOutcome($poll, $divisions ?? Division::orderBy('id')->get())
+            : null;
+
+        $response = [
             'id' => $poll->id,
             'title' => $poll->title,
             'description' => $poll->description,
             'deadline' => $poll->deadline->format('Y-m-d H:i:s'),
+            'deadline_iso' => $deadline->toIso8601String(),
+            'server_now' => $now->toIso8601String(),
             'created_by' => $poll->created_by,
             'created_at' => $poll->created_at->format('Y-m-d H:i:s'),
             'creator' => $poll->creator ? $poll->creator->username : null,
-            'result' => $canSeeResult ? $this->calculatePoints($poll) : null,
+            'has_voted' => $hasVoted,
+            'result' => $outcome ? $outcome['result'] : null,
             'choices' => $poll->choices->map(function ($c) {
                 return [
                     'id' => $c->id,
@@ -164,12 +178,18 @@ class PollController extends Controller
                 ];
             })->values(),
         ];
+
+        if ($canSeeResult) {
+            $response['division_breakdown'] = $outcome['division_breakdown'];
+        }
+
+        return $response;
     }
 
     /**
-     * Rumus Perhitungan Poin per Divisi (Sesuai Simulasi 1 & Simulasi 2 di soal)
+     * Rumus Perhitungan Poin per Divisi & Rincian per Divisi
      */
-    private function calculatePoints(Poll $poll)
+    private function calculateOutcome(Poll $poll, Collection $divisions)
     {
         // Inisialisasi poin 0 untuk setiap pilihan
         $points = [];
@@ -180,39 +200,90 @@ class PollController extends Controller
         // Kelompokkan semua suara berdasarkan division_id
         $votesByDivision = $poll->votes->groupBy('division_id');
 
-        foreach ($votesByDivision as $divisionId => $divisionVotes) {
-            if ($divisionVotes->isEmpty()) {
-                continue; // Divisi tanpa suara tidak menyumbang poin
-            }
-
-            // Hitung jumlah suara per pilihan di dalam divisi ini
-            $voteCounts = $divisionVotes->groupBy('choice_id')->map->count();
-
-            // Cari jumlah suara terbanyak di divisi ini
-            $maxVotes = $voteCounts->max();
-
-            // Cari semua choice_id yang meraih suara terbanyak (jika seri, jumlahnya > 1)
-            $winningChoiceIds = $voteCounts->filter(function ($count) use ($maxVotes) {
-                return $count === $maxVotes;
-            })->keys();
-
-            // Bagi 1 poin divisi sama rata di antara pemenang di divisi tersebut
-            $pointPerWinner = 1.0 / $winningChoiceIds->count();
-
-            foreach ($winningChoiceIds as $winId) {
-                if (isset($points[$winId])) {
-                    $points[$winId] += $pointPerWinner;
+        foreach ($votesByDivision as $divisionVotes) {
+            $divisionEvaluation = $this->evaluateDivisionVotes($divisionVotes, $poll->choices);
+            foreach ($divisionEvaluation['choice_points'] as $choiceId => $earnedPoint) {
+                if (isset($points[$choiceId])) {
+                    $points[$choiceId] += $earnedPoint;
                 }
             }
         }
 
+        // Susun rincian seluruh divisi
+        $divisionBreakdown = $divisions->map(function ($division) use ($votesByDivision, $poll) {
+            $divisionVotes = $votesByDivision->get($division->id, collect());
+            $evaluation = $this->evaluateDivisionVotes($divisionVotes, $poll->choices);
+
+            $choiceDetails = $poll->choices->map(function ($choice) use ($evaluation) {
+                return [
+                    'choice_id' => $choice->id,
+                    'choice' => $choice->choice,
+                    'votes' => $evaluation['vote_counts']->get($choice->id, 0),
+                    'point' => round($evaluation['choice_points'][$choice->id] ?? 0.0, 4),
+                ];
+            })->values();
+
+            return [
+                'division_id' => $division->id,
+                'division_name' => $division->name,
+                'status' => $evaluation['status'],
+                'total_votes' => $divisionVotes->count(),
+                'choices' => $choiceDetails,
+            ];
+        })->values();
+
         // Susun format array result: id (choice_id), choice, dan point
-        return $poll->choices->map(function ($choice) use ($points) {
+        $result = $poll->choices->map(function ($choice) use ($points) {
             return [
                 'id' => $choice->id,
                 'choice' => $choice->choice,
                 'point' => round($points[$choice->id], 4), // Pembulatan 4 desimal (misal 0.8333)
             ];
         })->values();
+
+        return [
+            'result' => $result,
+            'division_breakdown' => $divisionBreakdown,
+        ];
+    }
+
+    /**
+     * Evaluasi perolehan suara dan poin satu divisi
+     */
+    private function evaluateDivisionVotes(Collection $divisionVotes, Collection $choices): array
+    {
+        $voteCounts = $divisionVotes->groupBy('choice_id')->map->count();
+        $choicePoints = [];
+        foreach ($choices as $choice) {
+            $choicePoints[$choice->id] = 0.0;
+        }
+
+        if ($divisionVotes->isEmpty()) {
+            return [
+                'status' => 'Belum Ada Suara',
+                'vote_counts' => $voteCounts,
+                'choice_points' => $choicePoints,
+            ];
+        }
+
+        $maxVotes = $voteCounts->max();
+        $winningChoiceIds = $voteCounts->filter(function ($count) use ($maxVotes) {
+            return $count === $maxVotes;
+        })->keys();
+
+        $status = $winningChoiceIds->count() > 1 ? 'Seri' : 'Menang';
+        $pointPerWinner = 1.0 / $winningChoiceIds->count();
+
+        foreach ($winningChoiceIds as $winId) {
+            if (array_key_exists($winId, $choicePoints)) {
+                $choicePoints[$winId] = $pointPerWinner;
+            }
+        }
+
+        return [
+            'status' => $status,
+            'vote_counts' => $voteCounts,
+            'choice_points' => $choicePoints,
+        ];
     }
 }
